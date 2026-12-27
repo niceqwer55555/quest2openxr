@@ -1,0 +1,21 @@
+# 大体积游戏文件 / OBB / 转换产物
+*.apk
+*.obb
+*.output.apk
+*.openxr.apk
+荒野生存_Strayed*/
+
+# 二进制工具链与缓存（随 exe 分发，不入库）
+tools/
+assets/*.jar
+assets/*.zip
+offline_cache/
+dist/
+build/
+*.spec
+__pycache__/
+*.pyc
+
+# 临时
+.parts/
+*.tmp
