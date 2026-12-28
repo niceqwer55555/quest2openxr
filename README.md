@@ -11,13 +11,14 @@ OpenXR `<queries>`、完整性校验、对齐与重签名。
 ### 方式一：单文件 exe（推荐，完全离线）
 
 1. 下载/拷贝 `dist/` 整个目录（保持 `Quest2OpenXR_OneClick.exe` 与 `tools/jdk17`、`offline_cache` 同级）。
-2. 双击 `Quest2OpenXR_OneClick.exe`，选择 Quest 游戏 APK，点「一键转换」。
-3. 产物 `<游戏名>.openxr.apk` 生成在输入 APK 同目录。
+2. 双击 `Quest2OpenXR_OneClick.exe`，选择 Quest 游戏 APK 与「输出目录」，点「一键转换」。
+3. 产物文件名 = 原始文件名 + `.openxr` 标识（如 `荒野生存_Strayed v0.18.0.5.432.openxr.apk`），输出到指定目录（未指定则为输入 APK 同目录）。
 
 命令行模式：
 
 ```bash
-Quest2OpenXR_OneClick.exe --input game.apk
+Quest2OpenXR_OneClick.exe --input game.apk --output-dir D:/out
+Quest2OpenXR_OneClick.exe --input game.apk --output D:/out/game.openxr.apk
 Quest2OpenXR_OneClick.exe --input game.apk --obb main.432.xxx.obb --deploy   # 连接设备后部署
 ```
 
