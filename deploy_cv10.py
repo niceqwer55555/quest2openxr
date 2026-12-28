@@ -82,7 +82,13 @@ def main() -> None:
     dev = args.device or devices[0]
     log(f"[信息] 设备: {dev}")
 
-    # §3 推送 OBB
+    # §5.1 卸载重装（签名变化）
+    # 注意：adb uninstall 会清空 /sdcard/Android/obb/<pkg>/，因此 OBB 必须在重装之后再推送
+    log("[安装] 卸载旧包并重装 ...")
+    adb(["uninstall", pkg], dev, check=False)
+    adb(["install", "-r", str(apk)], dev)
+
+    # §3 推送 OBB（放在卸载重装之后，避免被 uninstall 清空）
     if args.obb:
         obb = Path(args.obb)
         if not obb.is_file():
@@ -91,11 +97,12 @@ def main() -> None:
         log(f"[OBB] 推送 {obb.name} ({obb.stat().st_size / 1024 / 1024:.1f} MB) -> {remote}")
         adb(["shell", "mkdir", "-p", f"/sdcard/Android/obb/{pkg}"], dev)
         adb(["push", str(obb), remote], dev)
-
-    # §5.1 卸载重装（签名变化）
-    log("[安装] 卸载旧包并重装 ...")
-    adb(["uninstall", pkg], dev, check=False)
-    adb(["install", "-r", str(apk)], dev)
+        # 校验设备端大小与本地一致
+        remote_size = adb(["shell", "stat", "-c", "%s", remote], dev).strip()
+        if remote_size.isdigit() and int(remote_size) == obb.stat().st_size:
+            log(f"[OBB] 校验通过：{int(remote_size) / 1024 / 1024:.1f} MB")
+        else:
+            log(f"[OBB] 警告：大小不一致 本地={obb.stat().st_size} 设备={remote_size!r}")
 
     # §5.2 存档恢复与 uid 修正
     if args.save_path:
