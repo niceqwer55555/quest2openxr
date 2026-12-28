@@ -29,6 +29,14 @@ import deploy_cv10
 
 APP_TITLE = "Quest2OpenXR OneClick  —  Quest → CV10 OpenXR 一键转换"
 
+# Windows 下 PyInstaller 控制台默认 GBK，overport CLI 输出含中文/乱码会触发编码异常
+for _stream in (sys.stdout, sys.stderr):
+    if hasattr(_stream, "reconfigure"):
+        try:
+            _stream.reconfigure(encoding="utf-8", errors="replace")
+        except Exception:
+            pass
+
 
 def bundle_dir() -> Path:
     meipass = getattr(sys, "_MEIPASS", None)
@@ -59,7 +67,10 @@ def resolve_assets() -> tuple[Path, Path]:
 
 def resolve_cache() -> Path:
     """优先项目随附离线缓存，其次默认缓存目录。"""
-    for base in (BUNDLE, Path(__file__).resolve().parent):
+    candidates = [BUNDLE, Path(__file__).resolve().parent]
+    if getattr(sys, "frozen", False):
+        candidates.insert(0, Path(sys.executable).resolve().parent)
+    for base in candidates:
         c = base / "offline_cache"
         if (c / "cli" / ovr.CLI_JAR_NAME).is_file() or (c / "libraries" / "3.3.0" / "lib").is_dir():
             return c

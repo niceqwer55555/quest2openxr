@@ -27,6 +27,7 @@ ASSETS = [
 ANDROID_TOOLS = [
     "apktool.jar", "zipalign.exe", "apksigner.jar",
     "debug.keystore", "aapt.exe", "adb.exe",
+    "AdbWinApi.dll", "AdbWinUsbApi.dll",
 ]
 
 
