@@ -75,6 +75,9 @@ def main() -> None:
     if args.with_runtime:
         runtime = prepare_runtime()
         add_data += f"{os_pathsep()}{runtime}{os_pathsep()}assets"
+    hvr_dir = ASSETS / "hvr"
+    if (hvr_dir / "hvr.json").is_file():
+        add_data += f"{os_pathsep()}{hvr_dir}{os_pathsep()}assets/hvr"
 
     cmd = [
         sys.executable, "-m", "PyInstaller",
@@ -82,6 +85,8 @@ def main() -> None:
         "--name", "Quest2OpenXR",
         "--add-data", add_data,
         "--hidden-import", "requests",
+        "--hidden-import", "hvr_patch",
+        "--hidden-import", "cv10_patch",
     ]
     if not args.console:
         cmd.append("--windowed")

@@ -45,6 +45,8 @@ except ImportError:
 
 CLI_VERSION = "1.2.3"
 CLI_JAR_NAME = f"overportcli-{CLI_VERSION}-all.jar"
+# 内嵌运行时版本（assets/libraries-3.3.0.zip）
+RUNTIME_VERSION = "3.3.0"
 CLI_ZIP_URL = f"https://github.com/ovrport/app/releases/download/{CLI_VERSION}/cli-jar.zip"
 RELEASE_INDEX_URL = "https://ovrp.crx.moe/api/v1/releases/index"
 
@@ -181,6 +183,24 @@ def download_file(url: str, dest: Path, log: LogFn = default_log,
     return dest
 
 
+def _bundled_java() -> Path | None:
+    """查找随附的便携 Java：exe 内嵌 tools/jre（精简 JRE 17）> tools/jdk17。"""
+    exe = "java.exe" if sys.platform == "win32" else "java"
+    roots: list[Path] = []
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        roots.append(Path(meipass))
+    if getattr(sys, "frozen", False):
+        roots.append(Path(sys.executable).resolve().parent)
+    roots.append(Path(__file__).resolve().parent)
+    for sub in ("jre", "jdk17"):
+        for r in roots:
+            c = r / "tools" / sub / "bin" / exe
+            if c.is_file():
+                return c
+    return None
+
+
 def find_java(explicit: str | None = None) -> str:
     if explicit:
         p = Path(explicit)
@@ -190,6 +210,9 @@ def find_java(explicit: str | None = None) -> str:
         if found:
             return found
         raise RuntimeError(f"找不到 Java: {explicit}")
+    bundled = _bundled_java()
+    if bundled is not None:
+        return str(bundled)
     java_home = os.environ.get("JAVA_HOME")
     if java_home:
         candidate = Path(java_home) / "bin" / ("java.exe" if sys.platform == "win32" else "java")
@@ -211,7 +234,7 @@ def ensure_cli_jar(cache: Path, java: str, log: LogFn = default_log,
     if target.is_file() and target.stat().st_size > 1_000_000:
         return target
     if offline:
-        raise RuntimeError("离线模式且本地没有 CLI jar，请先联网运行一次或安装 JRE 后重试")
+        raise RuntimeError("离线模式且本地没有 CLI jar（应随附 assets/overportcli-*-all.jar）")
     log(f"[准备] 下载 overport CLI {CLI_VERSION} ...")
     zip_path = download_file(CLI_ZIP_URL, cache / "cli" / "cli-jar.zip", log=log)
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -227,21 +250,32 @@ def ensure_cli_jar(cache: Path, java: str, log: LogFn = default_log,
 def fetch_releases(cache: Path, log: LogFn = default_log,
                    offline: bool = False, refresh: bool = False) -> list[dict]:
     index_file = cache / "releases.json"
+    if offline and not refresh and not index_file.is_file() and resource_path(f"libraries-{RUNTIME_VERSION}.zip") is None:
+        raise RuntimeError("离线模式且没有版本索引缓存")
     if not refresh and index_file.is_file() and time.time() - index_file.stat().st_mtime < CACHE_TTL:
         data = json.loads(index_file.read_text(encoding="utf-8"))
-    elif offline:
-        if index_file.is_file():
-            data = json.loads(index_file.read_text(encoding="utf-8"))
-        else:
-            raise RuntimeError("离线模式且没有版本索引缓存")
     else:
-        log("[准备] 获取 overport 运行时版本列表 ...")
-        with http_session() as s:
-            r = s.get(RELEASE_INDEX_URL, timeout=HTTP_TIMEOUT)
-            r.raise_for_status()
-            data = r.json()
-        cache.mkdir(parents=True, exist_ok=True)
-        index_file.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        try:
+            if offline:
+                raise RuntimeError("offline")
+            log("[准备] 获取 overport 运行时版本列表 ...")
+            with http_session() as s:
+                r = s.get(RELEASE_INDEX_URL, timeout=HTTP_TIMEOUT)
+                r.raise_for_status()
+                data = r.json()
+            cache.mkdir(parents=True, exist_ok=True)
+            index_file.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        except Exception:
+            # 联网失败/离线：优先本地索引，其次使用内嵌运行时版本
+            if index_file.is_file():
+                log("[离线] 无法获取版本列表，使用本地缓存的版本索引")
+                data = json.loads(index_file.read_text(encoding="utf-8"))
+            elif resource_path(f"libraries-{RUNTIME_VERSION}.zip") is not None:
+                log(f"[离线] 使用内嵌运行时版本 {RUNTIME_VERSION}")
+                data = {"releases": [{"version": RUNTIME_VERSION, "app_required": CLI_VERSION,
+                                      "download_url": ""}]}
+            else:
+                raise
     releases = data.get("releases", [])
     if not releases:
         raise RuntimeError("版本列表为空")
@@ -342,6 +376,8 @@ def convert(input_apk: Path, output_dir: Path | None = None, version: str = "lat
     """完整转换流程：准备工具与运行时 -> 打补丁 -> 校验产物。"""
     if not input_apk.is_file() or input_apk.suffix.lower() != ".apk":
         raise RuntimeError(f"输入不是有效的 APK 文件: {input_apk}")
+    if os.environ.get("QUEST2OPENXR_OFFLINE", "").strip() not in ("", "0", "false", "False"):
+        offline = True
     cache = cache or default_cache_dir()
     out_dir = output_dir or input_apk.parent
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -415,8 +451,12 @@ def verify_apk(path: Path) -> tuple[bool, list[str]]:
         ovr = [n for n in libs if n.endswith("/libOVRPlugin.so")]
         loaders = [n for n in libs if "/libopenxr_loader" in n]
         configs = [n for n in libs if n.endswith("/liboverport.config.so")]
-        add(bool(ovr) and all(zf.getinfo(n).file_size > 100_000 for n in ovr),
-            f"OVRPlugin 兼容层已替换 ({len(ovr)} 个架构)")
+        if ovr:
+            add(all(zf.getinfo(n).file_size > 100_000 for n in ovr),
+                f"OVRPlugin 兼容层已替换 ({len(ovr)} 个架构)")
+        else:
+            # 原生 OpenXR 应用（Godot / Unity OpenXR）：无 OVRPlugin，直接使用 OpenXR loader
+            add(bool(loaders), "原生 OpenXR 应用（无 OVRPlugin，直接使用 OpenXR loader）")
         add(bool(loaders), f"OpenXR loader 已注入 ({len(loaders)} 个)")
         add(bool(configs), "overport 配置已生成")
 
@@ -559,17 +599,24 @@ def main() -> None:
     sub = parser.add_subparsers(dest="command")
 
     p_conv = sub.add_parser("convert", help="执行转换（默认子命令）")
-    p_conv.add_argument("--input", "-i", required=True, help="输入 Quest 游戏 APK 路径")
-    p_conv.add_argument("--output", "-o", help="输出目录，默认与输入 APK 同目录")
+    p_conv.add_argument("--input", "-i", required=True, help="输入 APK 路径（Quest / OpenXR / 华为）")
+    p_conv.add_argument("--output", "-o", help="输出 APK 或目录，默认与输入 APK 同目录")
     p_conv.add_argument("--version", "-v", default="latest", help="运行时版本：latest / experimental / 具体版本号")
     p_conv.add_argument("--patches", help="指定补丁列表（分号分隔），留空使用全部推荐补丁")
     p_conv.add_argument("--runtime-zip", help="使用本地 libraries.zip，避免联网下载")
     p_conv.add_argument("--cache-dir", help="缓存目录，默认 ~/.cache/quest2openxr")
     p_conv.add_argument("--java", help="java 可执行文件路径")
     p_conv.add_argument("--offline", action="store_true", help="仅使用本地缓存")
+    p_conv.add_argument("--source", choices=("auto", "quest", "openxr", "hvr"), default="auto",
+                        help="源格式，默认自动识别")
+    p_conv.add_argument("--target", choices=("quest", "openxr", "hvr", "cv10"), default="openxr",
+                        help="目标格式：openxr（默认）/ hvr / quest")
+    p_conv.add_argument("--hvr-sdk", help="华为 VR SDK 压缩包（--target hvr 时可选，默认用内嵌资源）")
 
-    p_verify = sub.add_parser("verify", help="静态校验一个 APK 是否具备 OpenXR 特征与签名")
+    p_verify = sub.add_parser("verify", help="静态校验 APK 是否满足目标格式要求")
     p_verify.add_argument("apk", help="待校验 APK 路径")
+    p_verify.add_argument("--hvr", action="store_true", help="按华为 VR 框架要求校验")
+    p_verify.add_argument("--quest", action="store_true", help="按 Quest 原生要求校验")
 
     sub.add_parser("versions", help="列出可用的官方运行时版本")
     sub.add_parser("patches", help="列出所有可用补丁")
@@ -580,20 +627,41 @@ def main() -> None:
     cmd = args.command or "help"
     try:
         if cmd == "convert":
-            convert(
-                input_apk=Path(args.input),
-                output_dir=Path(args.output) if args.output else None,
-                version=args.version,
-                patches=args.patches,
-                cache=Path(args.cache_dir) if args.cache_dir else None,
-                java_exe=args.java,
-                runtime_zip=Path(args.runtime_zip) if args.runtime_zip else None,
-                offline=args.offline,
+            import xr_convert
+            import oneclick  # 延迟导入，复用输出命名与缓存解析
+            src = Path(args.input)
+            target = xr_convert.normalize_target(args.target)
+            dst = None
+            if args.output:
+                p = Path(args.output)
+                if p.is_dir() or p.suffix.lower() != ".apk":
+                    dst = oneclick.make_output_name(src, p, xr_convert.SUFFIXES[target])
+                else:
+                    dst = p
+            else:
+                dst = oneclick.make_output_name(src, None, xr_convert.SUFFIXES[target])
+            xr_convert.convert_to(
+                input_apk=src, output_apk=dst, target=target, source=args.source,
+                hvr_sdk=Path(args.hvr_sdk) if args.hvr_sdk else None,
+                cache=Path(args.cache_dir) if args.cache_dir else oneclick.resolve_cache(),
+                runtime=Path(args.runtime_zip) if args.runtime_zip else None,
+                java=args.java,
             )
         elif cmd == "verify":
-            ok, checks = verify_apk(Path(args.apk))
-            for line in checks:
-                print(line)
+            if args.hvr:
+                import hvr_patch
+                ok, checks = hvr_patch.verify_hvr(Path(args.apk))
+                for line in checks:
+                    print(line)
+            elif args.quest:
+                import xr_convert
+                ok, checks = xr_convert.verify_quest(Path(args.apk))
+                for line in checks:
+                    print(line)
+            else:
+                ok, checks = verify_apk(Path(args.apk))
+                for line in checks:
+                    print(line)
             sys.exit(0 if ok else 1)
         elif cmd == "versions":
             for item in fetch_releases(default_cache_dir()):

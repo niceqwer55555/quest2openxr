@@ -1,49 +1,86 @@
-# quest2openxr — Quest → CV10 OpenXR 一键转换
+# quest2openxr — Quest / OpenXR / 华为 VR 三框架 APK 互转
 
-把 Meta Quest 的 Unity/Android 游戏转换为可在 CV10 + Monado(out_of_process) 等 OpenXR 设备上运行的 APK。
+把 Meta Quest、OpenXR（CV10/Monado 等）与华为 VR 框架（HVR SDK）的 Android VR 应用互相转换，
+自动识别源格式并转换到目标格式：
 
-基于 [overport](https://github.com/ovrport/app) 的官方补丁器与 OpenXR 运行时，并按
-[quest-to-openxr-porting-guide.md](quest-to-openxr-porting-guide.md) 补齐 CV10/Monado 所需的
+| 源 \ 目标 | Quest | OpenXR | 华为 VR |
+|---|---|---|---|
+| **Quest**（Meta OVRPlugin） | 直通 | overport + `<queries>` | overport + 华为 loader/桥接 |
+| **OpenXR**（Khronos/Monado loader） | 仅带内置备份的包可回退 | 补 `<queries>` + 重签 | 华为 loader 替换 + manifest 适配 |
+| **华为 VR**（`libxr_loader.so`） | 仅带内置备份的包可回退 | 还原 overport loader 链 + `<queries>` | 直通 |
+
+- **OpenXR / CV10 / Monado**：基于 overport 补丁 + `<queries>` 修复（见 [quest-to-openxr-porting-guide.md](quest-to-openxr-porting-guide.md)）；
+- **华为 VR 框架（HVR SDK OpenXR）**：把 OpenXR/overport 产物切换为华为 `libxr_loader.so` +
+  `libvrsdk.so` 运行时链路，注入 `hvrbridge` / `LibUpdateClient` 启动钩子并补齐华为 VR manifest
+  要求（见 [hvr-porting-guide.md](hvr-porting-guide.md)）；
+- **回退 Quest**：转换 Quest 包时会写入 `assets/.q2xr/backup`（原始 manifest/arsc/OVRPlugin），
+  可据此还原为 Quest 包；裸 OpenXR / 原生华为 APK 没有原始 OVRPlugin，无法生成 Quest 原生包（会给出明确提示）。
+
+基于 [overport](https://github.com/ovrport/app) 的官方补丁器与 OpenXR 兼容层，
+并按 [quest-to-openxr-porting-guide.md](quest-to-openxr-porting-guide.md) 补齐 CV10/Monado 所需的
 OpenXR `<queries>`、完整性校验、对齐与重签名。
 
 ## 快速开始
 
 ### 方式一：单文件 exe（推荐，完全离线）
 
-1. 下载/拷贝 `dist/` 整个目录（保持 `Quest2OpenXR_OneClick.exe` 与 `tools/jdk17`、`offline_cache` 同级）。
-2. 双击 `Quest2OpenXR_OneClick.exe`，选择 Quest 游戏 APK 与「输出目录」，点「一键转换」。
-3. 产物文件名 = 原始文件名 + `.openxr` 标识（如 `荒野生存_Strayed v0.18.0.5.432.openxr.apk`），输出到指定目录（未指定则为输入 APK 同目录）。
+`dist/Quest2OpenXR_OneClick.exe` 是单文件绿色程序，**无需安装 Java/Python，也无需联网**，
+内嵌了全部运行依赖：
+
+| 内嵌组件 | 说明 |
+|---|---|
+| 精简 JRE 17（jlink 裁剪，约 44 MB） | 运行 overport CLI / apktool / apksigner / d8 |
+| overport CLI 1.2.3 + OpenXR 运行时 3.3.0 | Quest → OpenXR/华为 补丁链 |
+| 华为 VR SDK 3.5.0.79 资源包 | `libxr_loader.so`（双 ABI）/ `hvrbridge.dex` |
+| apktool / zipalign / apksigner / aapt / aapt2 / d8.jar / adb | 全部 Android 处理工具 |
+
+1. 把 exe 拷到任意目录（U 盘、无网电脑均可），双击打开图形界面。
+2. 选择输入 APK（Quest / OpenXR / 华为 VR 自动识别）、目标框架与「输出目录」，点「一键转换」。
+3. 产物文件名 = 原始文件名 + 目标框架标识（`*.quest.apk` / `*.openxr.apk` / `*.hvr.apk`），
+   输出到指定目录（未指定则为输入 APK 同目录）。
 
 命令行模式：
 
 ```bash
-Quest2OpenXR_OneClick.exe --input game.apk --output-dir D:/out
-Quest2OpenXR_OneClick.exe --input game.apk --output D:/out/game.openxr.apk
+Quest2OpenXR_OneClick.exe --input game.apk --output-dir D:/out                    # 默认目标 OpenXR
+Quest2OpenXR_OneClick.exe --input game.apk --target hvr --output-dir D:/out       # 华为 VR 框架
+Quest2OpenXR_OneClick.exe --input game.hvr.apk --target openxr --output-dir D:/out  # 华为 VR -> OpenXR
+Quest2OpenXR_OneClick.exe --input game.apk --target hvr --hvr-sdk hvrsdk-openxr-3.5.0.79.zip
 Quest2OpenXR_OneClick.exe --input game.apk --obb main.432.xxx.obb --deploy   # 连接设备后部署
 ```
 
 ### 方式二：源码运行 / 重新打包 exe
 
 ```bash
-python oneclick.py --input game.apk
+python oneclick.py --input game.apk                     # 默认目标 OpenXR
+python oneclick.py --input game.apk --target hvr        # 华为 VR 框架
+python oneclick.py --input game.hvr.apk --target openxr # 华为 VR -> OpenXR
+python oneclick.py --input game.apk --target quest      # 回退 Quest（需包内带备份）
 python oneclick.py --gui
-python build_oneclick.py        # 重新生成 dist/Quest2OpenXR_OneClick.exe
+python build_hvr_assets.py --sdk hvrsdk-openxr-3.5.0.79.zip   # 升级华为 SDK 资源包时执行
+python build_oneclick.py        # 重新生成 dist/Quest2OpenXR_OneClick.exe（会内嵌 assets/hvr）
 ```
 
-`convert_offline.bat` 也可用：把 Quest APK 拖到脚本上即可（需 PATH 中有 Python）。
+`convert_offline.bat`（CV10）与 `convert_offline_hvr.bat`（华为 VR）也可用：把 Quest APK 拖到脚本上即可（需 PATH 中有 Python）。
 
 ## 转换流程
 
 1. **overport 3.3.0**：替换 `libOVRPlugin.so` 为 OpenXR 兼容层，注入 loader、配置与权限。
    使用纯 ASCII 临时目录，规避 Java CLI 在中文路径下输出 0 字节的问题。
-2. **CV10 `<queries>` 修复**（指南 §2）：补 `org.khronos.openxr.runtime_broker` 等声明，
-   解决 Android 11 包可见性导致的 `XR_ERROR_RUNTIME_UNAVAILABLE`。
-3. **完整性校验**（指南 §2.4）：确认 apktool 回编译未破坏 Unity 资源（除 manifest/arsc/dex 外 CRC 与压缩方式一致）。
+2. **目标框架后处理**：
+   - **CV10**（指南 §2）：补 `org.khronos.openxr.runtime_broker` 等声明，解决 Android 11 包可见性导致的
+     `XR_ERROR_RUNTIME_UNAVAILABLE`。
+   - **华为 VR**（[hvr-porting-guide.md](hvr-porting-guide.md)）：改写 `libOVRPlugin.so` 的 loader 依赖为
+     `libxr_loader.so`，移除 Khronos/Monado loader 并注入华为 SDK 的 `libxr_loader.so`；追加
+     `hvrbridge.dex` 并注册 `HvrInitProvider`（先于 Application 调用 `LibUpdateClient.runUpdate()`
+     加载 `libvrsdk.so`）；补齐华为 VR 元数据/权限/启动入口与 `<queries>`。
+3. **完整性校验**：确认 apktool 回编译未破坏应用资源（manifest/arsc/dex/META-INF/lib/`assets/.q2xr/` 之外内容一致；
+   兼容 apktool 对 `res/*-vNN/` 目录的规范化重命名与二进制 XML 重编码；PNG 等二进制资源必须字节一致）。
 4. **zipalign + apksigner**：使用 `debug.keystore` 签名（注意与原包签名不同，安装前需卸载旧包）。
 
-## 设备部署（CV10 / Monado）
+## 设备部署
 
-转换完成后，按指南 §3~§6：
+CV10 / Monado：
 
 ```bash
 python deploy_cv10.py --apk game.openxr.apk --obb main.432.com.xxx.obb
@@ -52,20 +89,63 @@ python deploy_cv10.py --apk game.openxr.apk --obb main.432.com.xxx.obb
 会自动推送 OBB、卸载重装、授予权限、`am force-stop org.cv10.pocketxr` 让出 display 8，
 并按 logcat 判据验证 `xrCreateInstance` / `XR_SESSION_STATE_FOCUSED` / `TMP_Settings` 空引用数。
 
-详见 [quest-to-openxr-porting-guide.md](quest-to-openxr-porting-guide.md)。
+华为 VR 框架：
+
+```bash
+python deploy_hvr.py --apk game.hvr.apk --obb main.432.com.xxx.obb
+```
+
+检测设备华为 VR 系统组件、安装、推 OBB、授权限，并按 logcat 验证 `HvrInit` / `LibUpdateCall` /
+`xrCreateInstance` / `XR_SESSION_STATE_FOCUSED`。
+
+详见 [quest-to-openxr-porting-guide.md](quest-to-openxr-porting-guide.md) 与
+[hvr-porting-guide.md](hvr-porting-guide.md)。
+
+## 验证情况（构建机，无真机）
+
+- **离线（断网）验证**：在无网络环境（网络命名空间隔离）下实测——
+  - 源码版：Quest → 华为 VR 全链路（overport 3.3.0 补丁 + 华为适配）成功；
+  - 单文件 exe（全新缓存、不携带任何外部 tools/）：`ALVR OpenXR → 华为 VR`、
+    `ALVR 华为 → OpenXR`、`Quest → 华为 VR`（overport 路径）全部成功，
+    Java 使用 exe 内嵌精简 JRE（`_MEI...\tools\jre\bin\java.exe`）。
+- 三框架互转矩阵（Quest / OpenXR / 华为 VR × 3 目标，共 9 组，含直通与 backup 回退）全部通过，
+  产物文件名均带框架标识（`.quest.apk` / `.openxr.apk` / `.hvr.apk`）。
+- 真实 APK：ALVR 20.14.1（OpenXR 框架包 arm64 / 华为 VR 框架包 armv7）与 quest-tennis。
+- 单元测试：`python3 -m unittest discover -s tests` 15 项通过。
+- 真机运行仍需在目标头显上实测（`libvrsdk.so` / Monado runtime 均由设备侧提供）。
+
+## 兼容性与已知问题
+
+- **安装报「安装包无效或不完整 / 与操作系统不兼容」**：overport 3.3.0 会给 Quest 包注入
+  `android.software.xr.api.openxr`、`android.software.xr.api.spatial` 两个 Android 14+
+  （Android XR）`uses-feature`（`required=true`），EMUI / HarmonyOS 等 Android 10~13 设备
+  不具备这两个 feature，安装阶段会被 PackageManager 直接拒绝。本工具在 OpenXR 与华为 VR
+  两条转换路径中已自动移除这两项声明；签名固定为 v1 + v2 + v3，兼容旧系统。
+- **ABI 位宽**：转换只更换 loader 接线，不改应用编译位宽。Godot 4 等仅 arm64-v8a 的应用
+  无法加载 32 位华为 `libvrsdk.so`，应优先使用 `.openxr.apk`；华为官方 VR 框架应用多为
+  armeabi-v7a，转 OpenXR 后仍需设备提供 32 位运行时。
+- **安装旧包**：产物使用 debug 签名，覆盖安装前需先卸载原包。
 
 ## 文件说明
 
 | 文件 | 作用 |
 |---|---|
-| `oneclick.py` | 一键转换入口（GUI + CLI） |
+| `oneclick.py` | 一键转换入口（GUI + CLI，自动识别 Quest / OpenXR / 华为 VR） |
+| `xr_convert.py` | 三框架互转编排：源格式识别、方向矩阵、状态标记、回退 Quest、各目标静态校验 |
 | `quest2openxr.py` | overport 补丁封装、下载、静态校验 |
-| `cv10_patch.py` | `<queries>` 补齐、完整性校验、对齐签名 |
-| `deploy_cv10.py` | adb 一键部署与 logcat 判据验证 |
-| `convert_offline.bat` | 拖放式离线批处理入口 |
+| `cv10_patch.py` | CV10 `<queries>` 补齐、通用条目完整性校验、对齐签名 |
+| `hvr_patch.py` | 华为 VR 框架后处理（华为 loader / hvrbridge / manifest / 校验）与 华为→OpenXR 还原 |
+| `build_hvr_assets.py` | 由 `hvrsdk-openxr-*.zip` 生成 `assets/hvr` 资源包（需要 d8） |
+| `deploy_cv10.py` | CV10 / Monado adb 一键部署与 logcat 判据验证 |
+| `deploy_hvr.py` | 华为 VR adb 一键部署与 logcat 判据验证 |
+| `convert_offline.bat` | 拖放式离线批处理入口（CV10） |
+| `convert_offline_hvr.bat` | 拖放式离线批处理入口（华为 VR） |
 | `build_oneclick.py` | PyInstaller 单文件打包脚本 |
+| `tests/` | 单元测试（`python3 -m unittest discover -s tests`） |
+| `assets/hvr/` | 华为 VR SDK 3.5.0.79 资源包（loader / hvrbridge dex / hvr.json） |
 | `assets/` | 内嵌 overport CLI jar 与 OpenXR 运行时 zip（不入库） |
-| `tools/` | 便携 JDK 17 与 apktool/zipalign/apksigner/adb 等（不入库） |
+| `tools/jre/` | jlink 裁剪的便携精简 JRE 17（Windows，打包进 exe；不入库） |
+| `tools/android/` | apktool/zipalign/apksigner/aapt/d8.jar/adb 等（不入库） |
 | `offline_cache/` | 离线缓存镜像（不入库） |
 
 仅用于转换你合法持有的 Quest 应用；请遵守相关法律法规与软件许可。

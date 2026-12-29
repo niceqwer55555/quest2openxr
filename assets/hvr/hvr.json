@@ -1,0 +1,24 @@
+{
+  "name": "Huawei VR SDK (OpenXR)",
+  "sdk_version": "3.5.0.79",
+  "source": "1798511498855980841-hvrsdk-openxr-3.5.0.79.zip",
+  "generated_by": "build_hvr_assets.py",
+  "abis": {
+    "arm64-v8a": {
+      "loader": "lib/arm64-v8a/libxr_loader.so",
+      "size": 1494832,
+      "sha256": "9035f04659fcbf649ff53aeec7a85c42169cb6a84c63552dcdd4f496b88193ad"
+    },
+    "armeabi-v7a": {
+      "loader": "lib/armeabi-v7a/libxr_loader.so",
+      "size": 965360,
+      "sha256": "7d2cd6d4a4f2c674cc96c53f35625de0ab7d11171046b18e0dbaf87496e1b337"
+    }
+  },
+  "bridge": {
+    "jar": "hvrbridge.jar",
+    "dex": "hvrbridge.dex",
+    "jar_sha256": "76ded95d6fac94ade69de24b364fcd78849e181377cdd3be32267781b3a540f1",
+    "dex_sha256": "c38f4883be79311a4a3a0e784bcce248a5c54e7271ad8a67834d53fc2ee34de1"
+  }
+}

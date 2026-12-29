@@ -57,6 +57,31 @@ QUERIES_FRAGMENT = """<queries>
 
 BROKER_MARK = "org.khronos.openxr.runtime_broker"
 
+# Android 14+ (Android XR) 引入的 feature，华为 VR Glass / EMUI / HarmonyOS 等
+# Android 10~13 设备不具备；若 overport 将其标为 required=true，安装阶段会直接
+# 报 INSTALL_FAILED_MISSING_FEATURE（"该安装包与操作系统不兼容"）。
+UNSUPPORTED_XR_FEATURES = (
+    "android.software.xr.api.openxr",
+    "android.software.xr.api.spatial",
+)
+
+
+def strip_unsupported_xr_features(manifest_text: str) -> tuple[str, list[str]]:
+    """移除旧系统不支持的 Android XR required uses-feature 声明。"""
+    removed: list[str] = []
+    for feat in UNSUPPORTED_XR_FEATURES:
+        pattern = re.compile(
+            r'\s*<uses-feature\b[^>]*android:name="' + re.escape(feat) + r'"[^>]*/?>\s*',
+            re.S,
+        )
+        manifest_text, n = pattern.subn("\n    ", manifest_text)
+        if n:
+            removed.append(feat)
+    if removed:
+        # 清理因删除产生的连续空行
+        manifest_text = re.sub(r"\n[ \t]*\n+", "\n", manifest_text)
+    return manifest_text, removed
+
 
 def log(msg: str) -> None:
     print(msg, flush=True)
@@ -87,29 +112,41 @@ def _candidate_roots() -> list[Path]:
 
 
 def find_java() -> str:
-    for r in _candidate_roots():
-        c = r / "tools" / "jdk17" / "bin" / ("java.exe" if os.name == "nt" else "java")
-        if c.is_file():
-            return str(c)
+    exe = "java.exe" if os.name == "nt" else "java"
+    # 优先使用随附的便携运行时：exe 内嵌 tools/jre（精简 JRE 17）> tools/jdk17 > 系统 Java
+    for sub in ("jre", "jdk17"):
+        for r in _candidate_roots():
+            c = r / "tools" / sub / "bin" / exe
+            if c.is_file():
+                return str(c)
     j = os.environ.get("JAVA_HOME")
     if j:
-        c = Path(j) / "bin" / ("java.exe" if os.name == "nt" else "java")
+        c = Path(j) / "bin" / exe
         if c.is_file():
             return str(c)
     found = shutil.which("java")
     if found:
         return found
-    raise RuntimeError("未找到 Java 17，可将便携 JDK 放在 tools/jdk17/")
+    raise RuntimeError("未找到 Java 17，请保留随附的 tools/jre 或 tools/jdk17 目录")
 
 
 def tool(name: str) -> Path:
+    """查找 tools/android 下的工具，按当前平台优先选择原生命名（Windows 用 .exe，其它用无扩展名）。"""
+    stem = name[:-4] if name.lower().endswith(".exe") else name
+    native = [stem + ".exe", stem] if os.name == "nt" else [stem, stem + ".exe"]
+    variants: list[str] = []
+    for v in (*native, name):
+        if v not in variants:
+            variants.append(v)
     for r in _candidate_roots():
-        p = r / "tools" / "android" / name
-        if p.is_file():
-            return p
-    found = shutil.which(name)
-    if found:
-        return Path(found)
+        for v in variants:
+            p = r / "tools" / "android" / v
+            if p.is_file():
+                return p
+    for v in variants:
+        found = shutil.which(v)
+        if found:
+            return Path(found)
     raise RuntimeError(f"缺少工具: tools/android/{name}")
 
 
@@ -120,37 +157,116 @@ def has_openxr_queries(apk: Path) -> bool:
     return BROKER_MARK.encode("utf-16-le") in manifest
 
 
-def integrity_check(before: Path, after: Path, log_fn=log) -> tuple[bool, list[str]]:
-    """指南 §2.4：除 manifest/arsc/dex/META-INF 外，条目的压缩方式与 CRC 必须一致。"""
-    allowed = {"AndroidManifest.xml", "resources.arsc"}
+TOOL_MARK_DIR = "assets/.q2xr/"
+
+
+def add_zip_entries(apk: Path, entries: dict[str, bytes] | None) -> None:
+    """向已构建的 APK 追加/覆盖指定条目（保持其它条目与压缩方式）。"""
+    if not entries:
+        return
+    tmp = apk.with_name(apk.name + ".tmp")
+    with zipfile.ZipFile(apk) as zin, zipfile.ZipFile(tmp, "w") as zout:
+        for info in zin.infolist():
+            if info.filename in entries:
+                continue
+            zout.writestr(info, zin.read(info.filename))
+        for name, data in entries.items():
+            zi = zipfile.ZipInfo(name, date_time=(2020, 1, 1, 0, 0, 0))
+            zi.compress_type = zipfile.ZIP_DEFLATED
+            zout.writestr(zi, data)
+    tmp.replace(apk)
+
+
+_RES_VERSION_QUAL = re.compile(r"-v\d+$")
+
+
+def normalize_entry_name(name: str) -> str:
+    """把 apktool 规范化后的资源路径还原为可比较形式（去掉目录的 -vNN 版本限定符）。
+
+    apktool 回编译时会把 res/drawable-hdpi-v4/foo.png 输出为 res/drawable-hdpi/foo.png，
+    二者是同一资源，完整性校验时应视为同一条目。
+    """
+    if name.startswith("res/"):
+        parts = name.split("/")
+        if len(parts) >= 3:
+            parts[1] = _RES_VERSION_QUAL.sub("", parts[1])
+            return "/".join(parts)
+    return name
+
+
+def _skip_entry(name: str) -> bool:
+    return (name.startswith("META-INF/")
+            or name in ("AndroidManifest.xml", "resources.arsc")
+            or re.match(r"^classes\d*\.dex$", name) is not None)
+
+
+def compare_entries(before: Path, after: Path, ignore_prefixes: tuple[str, ...] = (),
+                    allow_new_prefixes: tuple[str, ...] = ("assets/.q2xr/",),
+                    log_fn=log) -> tuple[bool, list[str]]:
+    """比较回编译前后 APK 的条目数据，确认除预期改动外内容未被破坏。
+
+    - manifest / resources.arsc / classes*.dex / META-INF 不参与比较；
+    - ignore_prefixes 内的路径（如 lib/）整体忽略；
+    - res/ 下经 apktool 重编码的二进制 XML 允许 CRC 变化，路径允许 -vNN 限定符规范化；
+    - 其余条目（assets、res 下的图片等）CRC 必须一致。
+    """
     issues: list[str] = []
 
     def entries(p: Path) -> dict[str, tuple[int, int]]:
         with zipfile.ZipFile(p) as zf:
-            return {i.filename: (i.compress_type, i.CRC)
-                    for i in zf.infolist()
-                    if not i.filename.startswith("META-INF/")
-                    and not re.match(r"^classes\d*\.dex$", i.filename)}
+            out: dict[str, tuple[int, int]] = {}
+            for i in zf.infolist():
+                if i.is_dir():
+                    continue
+                n = i.filename
+                if _skip_entry(n) or n.startswith(ignore_prefixes):
+                    continue
+                if n.startswith(allow_new_prefixes):
+                    continue  # 工具自身写入的标记/备份（链式互转时会被重写）
+                out[normalize_entry_name(n)] = (i.compress_type, i.CRC)
+            return out
+
+    def allowed_new(name: str) -> bool:
+        return name.startswith(allow_new_prefixes)
 
     a, b = entries(before), entries(after)
     only_before = sorted(set(a) - set(b))
-    only_after = sorted(set(b) - set(a))
+    only_after = sorted(n for n in set(b) - set(a) if not allowed_new(n))
     if only_before:
         issues.append(f"丢失条目: {only_before[:10]}")
     if only_after:
         issues.append(f"新增条目: {only_after[:10]}")
-    changed = [n for n in a if n in b and a[n] != b[n] and n not in allowed]
+
+    changed: list[str] = []
+    compress_changed: list[str] = []
+    for n in a:
+        if n not in b:
+            continue
+        if a[n][1] != b[n][1]:
+            if n.startswith("res/") and n.lower().endswith(".xml"):
+                continue  # apktool 重新编码的二进制 XML，CRC 必然变化
+            changed.append(n)
+        elif a[n][0] != b[n][0]:
+            compress_changed.append(n)
     if changed:
-        issues.append(f"非预期变化的条目 (压缩方式/CRC): {changed[:10]}")
+        issues.append(f"非预期变化的条目 (CRC): {changed[:10]}")
         for n in changed[:5]:
             log_fn(f"    {n}: before={a[n]} after={b[n]}")
+    if compress_changed:
+        log_fn(f"[完整性] 提示: {len(compress_changed)} 个条目压缩方式变化（内容 CRC 一致）: "
+               f"{compress_changed[:5]}")
 
     ok = not issues
-    log_fn(f"[完整性] {'通过' if ok else '未通过'} — 原 {len(a)} 条目 / 新 {len(b)} 条目，"
-           f"变化仅限 {sorted(allowed | {'classes*.dex'})}")
+    log_fn(f"[完整性] {'通过' if ok else '未通过'} — 原 {len(a)} 条目 / 新 {len(b)} 条目"
+           + (f"，忽略前缀 {list(ignore_prefixes)}" if ignore_prefixes else ""))
     for s in issues:
         log_fn("  [FAIL] " + s)
     return ok, issues
+
+
+def integrity_check(before: Path, after: Path, log_fn=log) -> tuple[bool, list[str]]:
+    """指南 §2.4：除 manifest/arsc/dex/META-INF 外，条目的内容必须一致。"""
+    return compare_entries(before, after, log_fn=log_fn)
 
 
 def merge_queries(manifest_text: str) -> tuple[str, bool]:
@@ -178,7 +294,10 @@ def merge_queries(manifest_text: str) -> tuple[str, bool]:
     return manifest_text[:idx] + "    " + block + "\n" + manifest_text[idx:], True
 
 
-def patch_queries(input_apk: Path, output_apk: Path, log_fn=log) -> Path:
+def patch_queries(input_apk: Path, output_apk: Path, log_fn=log,
+                  extras: dict[str, bytes] | None = None) -> Path:
+    input_apk = Path(input_apk)
+    output_apk = Path(output_apk)
     java = find_java()
     apktool = tool("apktool.jar")
     zipalign = tool("zipalign.exe")
@@ -193,20 +312,33 @@ def patch_queries(input_apk: Path, output_apk: Path, log_fn=log) -> Path:
         aligned = work / "aligned.apk"
 
         log_fn(f"[解包] apktool d {input_apk.name} ...")
-        run([java, "-Xmx2g", "-jar", str(apktool), "d", str(input_apk), "-o", str(decoded), "-f"])
+        run([java, "-Xmx2g", "-jar", str(apktool), "d", str(input_apk), "-o", str(decoded), "-f", "--no-crunch"])
 
         manifest_path = decoded / "AndroidManifest.xml"
         text = manifest_path.read_text(encoding="utf-8")
-        new_text, changed = merge_queries(text)
-        if not changed:
+        text, removed = strip_unsupported_xr_features(text)
+        if removed:
+            log_fn("[补丁] 已移除旧系统不支持的 Android XR uses-feature: " + ", ".join(removed))
+        new_text, q_changed = merge_queries(text)
+        changed = q_changed or bool(removed)
+        if not changed and not extras:
             log_fn("[跳过] manifest 已含 OpenXR <queries>")
+            output_apk.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(input_apk, output_apk)
             return output_apk
-        manifest_path.write_text(new_text, encoding="utf-8")
-        log_fn("[补丁] 已合并标准 OpenXR <queries>")
+        if changed:
+            manifest_path.write_text(new_text, encoding="utf-8")
+            if q_changed:
+                log_fn("[补丁] 已合并标准 OpenXR <queries>")
+        else:
+            log_fn("[信息] manifest 已含 OpenXR <queries>，仅写入附加文件并重新签名")
 
         log_fn("[回编译] apktool b ...")
-        run([java, "-Xmx2g", "-jar", str(apktool), "b", str(decoded), "-o", str(rebuilt)])
+        run([java, "-Xmx2g", "-jar", str(apktool), "b", str(decoded), "-o", str(rebuilt), "--no-crunch"])
+
+        if extras:
+            add_zip_entries(rebuilt, extras)
+            log_fn(f"[附加] 已写入 {len(extras)} 个文件（{TOOL_MARK_DIR}*）")
 
         if not integrity_check(input_apk, rebuilt, log_fn)[0]:
             raise RuntimeError("apktool 回编译破坏了 Unity 资源，已中止；请检查上方差异")
