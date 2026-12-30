@@ -30,6 +30,8 @@ import tempfile
 import zipfile
 from pathlib import Path
 
+import runtime_paths
+
 ROOT = Path(__file__).resolve().parent
 OUT = ROOT / "assets" / "hvr"
 ABIS = ("arm64-v8a", "armeabi-v7a")
@@ -49,22 +51,8 @@ def sha256_file(path: Path) -> str:
 
 
 def _bundle_roots() -> list[Path]:
-    """兼容 PyInstaller 单文件：优先 exe 内嵌资源，其次 exe 所在目录，最后源码目录。"""
-    roots: list[Path] = []
-    meipass = getattr(sys, "_MEIPASS", None)
-    if meipass:
-        roots.append(Path(meipass))
-    if getattr(sys, "frozen", False):
-        roots.append(Path(sys.executable).resolve().parent)
-    roots.append(ROOT)
-    seen: set[str] = set()
-    out: list[Path] = []
-    for r in roots:
-        s = str(r)
-        if s not in seen:
-            seen.add(s)
-            out.append(r)
-    return out
+    """兼容 PyInstaller 就地解压：优先 exe 所在目录，其次内嵌临时负载，最后源码目录。"""
+    return runtime_paths.resource_roots()
 
 
 def find_d8(explicit: str | None) -> Path:

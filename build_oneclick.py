@@ -75,6 +75,7 @@ def main() -> None:
         "--name", NAME,
         "--console",
         "--hidden-import", "requests",
+        "--hidden-import", "runtime_paths",
         "--hidden-import", "quest2openxr",
         "--hidden-import", "cv10_patch",
         "--hidden-import", "deploy_cv10",

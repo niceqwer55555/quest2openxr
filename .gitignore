@@ -7,9 +7,15 @@
 荒野生存_Strayed*/
 
 # 二进制工具链与缓存（随 exe 分发，不入库）
-tools/
+# 例外：固定版本的离线构建资产需入库，供 GitHub Actions 自包含编译
+tools/*
+!tools/android/
+tools/jre/
+tools/jdk17/
 assets/*.jar
 assets/*.zip
+!assets/overportcli-1.2.3-all.jar
+!assets/libraries-3.3.0.zip
 assets/hvr/hvrbridge.jar
 offline_cache/
 dist/

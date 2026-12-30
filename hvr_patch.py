@@ -38,6 +38,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 import cv10_patch
+import runtime_paths
 
 try:
     import build_hvr_assets
@@ -111,16 +112,9 @@ class HvrBundle:
 
 
 def _bundle_dir() -> Path | None:
-    """定位 assets/hvr：兼容 PyInstaller 单文件与源码运行。"""
-    meipass = getattr(sys, "_MEIPASS", None)
-    if meipass:
-        p = Path(meipass) / "assets" / "hvr"
-        if (p / "hvr.json").is_file():
-            return p
-    for base in (Path(__file__).resolve().parent, getattr(sys, "_MEIPASS", None)):
-        if not base:
-            continue
-        p = Path(base) / "assets" / "hvr"
+    """定位 assets/hvr：兼容 PyInstaller 就地解压与源码运行。"""
+    for base in runtime_paths.resource_roots():
+        p = base / "assets" / "hvr"
         if (p / "hvr.json").is_file():
             return p
     return None
@@ -245,11 +239,7 @@ def legacy_hvr_abis(apk: Path) -> list[str]:
 
 def _plugin_blobs() -> dict[str, dict[str, bytes]]:
     """从内嵌 assets/hvr/plugin 读取各 ABI 的华为 Unity XR Plugin 桥接库。"""
-    meipass = getattr(sys, "_MEIPASS", None)
-    roots: list[Path] = []
-    if meipass:
-        roots.append(Path(meipass) / "assets" / "hvr" / "plugin")
-    roots.append(Path(__file__).resolve().parent / "assets" / "hvr" / "plugin")
+    roots: list[Path] = [r / "assets" / "hvr" / "plugin" for r in runtime_paths.resource_roots()]
     out: dict[str, dict[str, bytes]] = {}
     for root in roots:
         if not root.is_dir():
@@ -804,11 +794,7 @@ def patch_hvr(input_apk: Path, output_apk: Path, sdk: Path | None = None,
 
 def _runtime_loader_blobs() -> dict[str, dict[str, bytes]]:
     """从内嵌 assets/libraries-3.3.0.zip 读取各 ABI 的 overport OpenXR loader 文件。"""
-    meipass = getattr(sys, "_MEIPASS", None)
-    cands: list[Path] = []
-    if meipass:
-        cands.append(Path(meipass) / "assets" / "libraries-3.3.0.zip")
-    cands.append(Path(__file__).resolve().parent / "assets" / "libraries-3.3.0.zip")
+    cands: list[Path] = [r / "assets" / "libraries-3.3.0.zip" for r in runtime_paths.resource_roots()]
     zpath = next((c for c in cands if c.is_file()), None)
     if zpath is None:
         raise RuntimeError("缺少 assets/libraries-3.3.0.zip，无法还原 OpenXR loader（Khronos/Monado）")

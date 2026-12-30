@@ -1,0 +1,88 @@
+name: Build & Release (timestamp tag)
+
+# 手动触发：编译单文件 exe，按时间戳命名 tag，创建 Release 上传 exe + 源代码包
+on:
+  workflow_dispatch:
+    inputs:
+      tag_prefix:
+        description: 'Tag 前缀（时间戳自动追加）'
+        required: false
+        default: 'v'
+      prerelease:
+        description: '标记为预发布'
+        type: boolean
+        required: false
+        default: false
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python 3.10
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.10'
+
+      - name: Install Python deps
+        run: python -m pip install --upgrade pip && python -m pip install -r requirements.txt pyinstaller
+
+      - name: Setup JDK 17 (jlink)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Trim portable JRE (tools/jre)
+        run: python ci/prepare_jre.py
+
+      - name: Verify build assets
+        shell: bash
+        run: |
+          set -e
+          test -f assets/overportcli-1.2.3-all.jar
+          test -f assets/libraries-3.3.0.zip
+          test -f assets/hvr/hvr.json
+          test -f tools/jre/bin/java.exe
+          test -f tools/android/apktool.jar
+          echo "[OK] 离线构建资产齐全"
+
+      - name: Run tests
+        run: python -m pytest tests/ -q
+
+      - name: Build single-file exe
+        run: python build_oneclick.py
+
+      - name: Pack source code + build assets
+        run: python ci/pack_source.py --output dist/source_bundle.zip
+
+      - name: Make timestamp tag & release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG_PREFIX: ${{ inputs.tag_prefix }}
+          PRERELEASE: ${{ inputs.prerelease }}
+        run: |
+          set -e
+          TS="$(TZ=Asia/Shanghai date +%Y%m%d-%H%M%S)"
+          TAG="${TAG_PREFIX}${TS}"
+          echo "TAG=$TAG" >> "$GITHUB_ENV"
+          EXE="dist/Quest2OpenXR_OneClick.exe"
+          SRC="dist/source_bundle.zip"
+          echo "[发布] 创建 tag $TAG"
+          git tag "$TAG"
+          git push origin "$TAG"
+          FLAGS=""
+          if [ "$PRERELEASE" = "true" ]; then FLAGS="--prerelease"; fi
+          gh release create "$TAG" \
+            --title "Quest2OpenXR OneClick $TAG" \
+            --notes "单文件离线 exe（打开后自动解压到 exe 所在目录）+ 使用的源代码与离线构建资产。tag 按北京时间时间戳命名。" \
+            $FLAGS \
+            "$EXE#Quest2OpenXR_OneClick.exe" \
+            "$SRC#Quest2OpenXR_OneClick_src_${TAG}.zip"
+          echo "[完成] 已上传 exe 与源码包到 $TAG"

@@ -38,6 +38,8 @@ import zipfile
 from pathlib import Path
 from typing import Callable
 
+import runtime_paths
+
 try:
     import requests
 except ImportError:
@@ -64,14 +66,12 @@ def default_log(msg: str) -> None:
 
 
 def resource_path(name: str) -> Path | None:
-    """兼容 PyInstaller 单文件模式的内嵌资源路径。"""
-    base = getattr(sys, "_MEIPASS", None)
-    if base:
-        p = Path(base) / "assets" / name
+    """兼容 PyInstaller 单文件就地解压模式的内嵌资源路径。"""
+    for base in runtime_paths.resource_roots():
+        p = base / "assets" / name
         if p.is_file():
             return p
-    local = Path(__file__).resolve().parent / "assets" / name
-    return local if local.is_file() else None
+    return None
 
 
 def default_cache_dir() -> Path:
@@ -186,13 +186,7 @@ def download_file(url: str, dest: Path, log: LogFn = default_log,
 def _bundled_java() -> Path | None:
     """查找随附的便携 Java：exe 内嵌 tools/jre（精简 JRE 17）> tools/jdk17。"""
     exe = "java.exe" if sys.platform == "win32" else "java"
-    roots: list[Path] = []
-    meipass = getattr(sys, "_MEIPASS", None)
-    if meipass:
-        roots.append(Path(meipass))
-    if getattr(sys, "frozen", False):
-        roots.append(Path(sys.executable).resolve().parent)
-    roots.append(Path(__file__).resolve().parent)
+    roots: list[Path] = runtime_paths.resource_roots()
     for sub in ("jre", "jdk17"):
         for r in roots:
             c = r / "tools" / sub / "bin" / exe

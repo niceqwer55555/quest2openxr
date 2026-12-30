@@ -25,17 +25,14 @@ import tempfile
 import zipfile
 from pathlib import Path
 
+import runtime_paths
+
 ROOT = Path(__file__).resolve().parent
 
 
 def _bundle_root() -> Path:
-    """兼容 PyInstaller 单文件：优先内嵌资源，其次 exe 所在目录，最后源码目录。"""
-    meipass = getattr(sys, "_MEIPASS", None)
-    if meipass:
-        return Path(meipass)
-    if getattr(sys, "frozen", False):
-        return Path(sys.executable).resolve().parent
-    return ROOT
+    """兼容 PyInstaller 就地解压：优先 exe 所在目录，其次内嵌临时负载，最后源码目录。"""
+    return runtime_paths.resource_roots()[0]
 
 
 BUNDLE = _bundle_root()
@@ -97,18 +94,7 @@ def run(cmd: list[str], **kw) -> str:
 
 
 def _candidate_roots() -> list[Path]:
-    roots = [BUNDLE, ROOT]
-    if getattr(sys, "frozen", False):
-        roots.insert(0, Path(sys.executable).resolve().parent)
-    # 去重保序
-    seen: set[str] = set()
-    out = []
-    for r in roots:
-        s = str(r)
-        if s not in seen:
-            seen.add(s)
-            out.append(r)
-    return out
+    return runtime_paths.resource_roots()
 
 
 def find_java() -> str:

@@ -44,6 +44,8 @@ OpenXR `<queries>`、完整性校验、对齐与重签名。
 | apktool / zipalign / apksigner / aapt / aapt2 / d8.jar / adb | 全部 Android 处理工具 |
 
 1. 把 exe 拷到任意目录（U 盘、无网电脑均可），双击打开图形界面。
+   **首次启动会自动把内嵌的 `assets/` 与 `tools/` 解压到 exe 所在目录**（就地可见、可复用），
+   并用 `.q2xr_extracted` 标记跳过后续重复解压；exe 所在目录只读时自动回退到临时负载目录。
 2. 选择输入 APK（Quest / OpenXR / 华为 VR 自动识别）、目标框架与「输出目录」，点「一键转换」。
 3. 产物文件名 = 原始文件名 + 目标框架标识（`*.quest.apk` / `*.openxr.apk` / `*.hvr.apk`），
    输出到指定目录（未指定则为输入 APK 同目录）。
@@ -71,6 +73,18 @@ python build_oneclick.py        # 重新生成 dist/Quest2OpenXR_OneClick.exe（
 ```
 
 `convert_offline.bat`（CV10）与 `convert_offline_hvr.bat`（华为 VR）也可用：把 Quest APK 拖到脚本上即可（需 PATH 中有 Python）。
+
+### GitHub Actions 自动编译发布
+
+`.github/workflows/build-release.yml` 支持在 GitHub 页面手动触发（Actions → Build & Release → Run workflow）：
+在 `windows-latest` 上用 JDK 17 的 `jlink` 现场裁剪 JRE、`pytest` 验证后编译单文件 exe，
+再按**北京时间时间戳**创建 tag（如 `v20261230-184556`）与 Release，一并上传：
+- `Quest2OpenXR_OneClick.exe`（单文件离线 exe）
+- `Quest2OpenXR_OneClick_src_<tag>.zip`（使用的源代码 + 固定版本离线构建资产）
+
+离线构建资产（`assets/overportcli-1.2.3-all.jar`、`assets/libraries-3.3.0.zip`、`assets/hvr/`、`tools/android/`）
+已入库，因此工作流无需联网下载即可自包含编译；`ci/prepare_jre.py` 负责裁剪便携 JRE，
+`ci/pack_source.py` 负责打包源码。
 
 ## 转换流程
 
@@ -149,12 +163,16 @@ python deploy_hvr.py --apk game.hvr.apk --obb main.432.com.xxx.obb
 | `deploy_hvr.py` | 华为 VR adb 一键部署与 logcat 判据验证 |
 | `convert_offline.bat` | 拖放式离线批处理入口（CV10） |
 | `convert_offline_hvr.bat` | 拖放式离线批处理入口（华为 VR） |
+| `runtime_paths.py` | 单文件 exe 就地解压（首次启动释放到 exe 所在目录）与统一资源根解析 |
 | `build_oneclick.py` | PyInstaller 单文件打包脚本 |
+| `ci/prepare_jre.py` | 用 JDK 17 jlink 裁剪便携 JRE（CI / 离线复现） |
+| `ci/pack_source.py` | 打包源代码 + 离线构建资产随 Release 上传 |
+| `.github/workflows/build-release.yml` | 按时间戳 tag 自动编译、发布 exe 与源码包 |
 | `tests/` | 单元测试（`python3 -m unittest discover -s tests`） |
 | `assets/hvr/` | 华为 VR SDK 3.5.0.79 + Unity XR Plugin 资源包（loader / hvrbridge dex / plugin 双 ABI / hvr.json） |
-| `assets/` | 内嵌 overport CLI jar 与 OpenXR 运行时 zip（不入库） |
+| `assets/` | 内嵌 overport CLI jar 与 OpenXR 运行时 zip（固定版本入库，供 CI 自包含编译） |
 | `tools/jre/` | jlink 裁剪的便携精简 JRE 17（Windows，打包进 exe；不入库） |
-| `tools/android/` | apktool/zipalign/apksigner/aapt/d8.jar/adb 等（不入库） |
+| `tools/android/` | apktool/zipalign/apksigner/aapt/adb 等（固定版本入库，供 CI 自包含编译） |
 | `offline_cache/` | 离线缓存镜像（不入库） |
 
 仅用于转换你合法持有的 Quest 应用；请遵守相关法律法规与软件许可。

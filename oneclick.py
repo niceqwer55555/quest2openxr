@@ -26,6 +26,7 @@ import threading
 import traceback
 from pathlib import Path
 
+import runtime_paths
 import quest2openxr as ovr
 import cv10_patch
 import hvr_patch
@@ -52,12 +53,7 @@ for _stream in (sys.stdout, sys.stderr):
 
 
 def bundle_dir() -> Path:
-    meipass = getattr(sys, "_MEIPASS", None)
-    if meipass:
-        return Path(meipass)
-    if getattr(sys, "frozen", False):
-        return Path(sys.executable).resolve().parent
-    return Path(__file__).resolve().parent
+    return runtime_paths.ensure_extracted()
 
 
 BUNDLE = bundle_dir()
@@ -79,10 +75,8 @@ def resolve_assets() -> tuple[Path, Path]:
 
 
 def resolve_cache() -> Path:
-    """优先项目随附离线缓存，其次默认缓存目录。"""
-    candidates = [BUNDLE, Path(__file__).resolve().parent]
-    if getattr(sys, "frozen", False):
-        candidates.insert(0, Path(sys.executable).resolve().parent)
+    """优先 exe 同目录（就地解压）随附离线缓存，其次默认缓存目录。"""
+    candidates = runtime_paths.resource_roots()
     for base in candidates:
         c = base / "offline_cache"
         if (c / "cli" / ovr.CLI_JAR_NAME).is_file() or (c / "libraries" / "3.3.0" / "lib").is_dir():
