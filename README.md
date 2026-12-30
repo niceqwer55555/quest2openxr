@@ -8,11 +8,19 @@
 | **Quest**（Meta OVRPlugin） | 直通 | overport + `<queries>` | overport + 华为 loader/桥接 |
 | **OpenXR**（Khronos/Monado loader） | 仅带内置备份的包可回退 | 补 `<queries>` + 重签 | 华为 loader 替换 + manifest 适配 |
 | **华为 VR**（`libxr_loader.so`） | 仅带内置备份的包可回退 | 还原 overport loader 链 + `<queries>` | 直通 |
+| **华为 VR 原生老 SDK**（`HVRCORE.dll` + `HVR_*`） | 仅带内置备份的包可回退 | 注入 OpenXR loader + 官方 `HVR_*` 桥接 + `<queries>` | 直通 |
 
 - **OpenXR / CV10 / Monado**：基于 overport 补丁 + `<queries>` 修复（见 [quest-to-openxr-porting-guide.md](quest-to-openxr-porting-guide.md)）；
 - **华为 VR 框架（HVR SDK OpenXR）**：把 OpenXR/overport 产物切换为华为 `libxr_loader.so` +
   `libvrsdk.so` 运行时链路，注入 `hvrbridge` / `LibUpdateClient` 启动钩子并补齐华为 VR manifest
   要求（见 [hvr-porting-guide.md](hvr-porting-guide.md)）；
+- **华为 VR 原生老 SDK（Unity 2017 + `HVRCORE.dll` / `HVR_*` 私有 ABI）**：`detect_source()` 自动识别
+  为 `hvr` 源；转 OpenXR 时移除华为 `vr_only`/`HVRActivity` 独占限制、合并 OpenXR `<queries>`、注入
+  overport OpenXR loader 链及华为官方 Unity XR Plugin 桥接库（`libPluginProxy.so` 导出 128 个 `HVR_*`、
+  `libHuaweiXRPlugin.so` 实现 Unity XR 子系统）。产出清单/loader 合规的 `.openxr.apk`；
+  **注意**：`libPluginProxy.so` 运行时仍 `dlopen("/libvrunityplugin.so")` 依赖华为眼镜系统库，且老游戏多为
+  32 位（`armeabi-v7a`）而 CV10/Monado 运行时仅 64 位，故在 CV10/Monado 上出画面仍需 `HVR_*` → OpenXR
+  原生兼容层与 32 位运行时支持，本转换不保证在 CV10/Monado 上直接出画面。
 - **回退 Quest**：转换 Quest 包时会写入 `assets/.q2xr/backup`（原始 manifest/arsc/OVRPlugin），
   可据此还原为 Quest 包；裸 OpenXR / 原生华为 APK 没有原始 OVRPlugin，无法生成 Quest 原生包（会给出明确提示）。
 
@@ -32,6 +40,7 @@ OpenXR `<queries>`、完整性校验、对齐与重签名。
 | 精简 JRE 17（jlink 裁剪，约 44 MB） | 运行 overport CLI / apktool / apksigner / d8 |
 | overport CLI 1.2.3 + OpenXR 运行时 3.3.0 | Quest → OpenXR/华为 补丁链 |
 | 华为 VR SDK 3.5.0.79 资源包 | `libxr_loader.so`（双 ABI）/ `hvrbridge.dex` |
+| 华为 Unity XR Plugin 桥接库 | `libPluginProxy.so`（导出 128 个 `HVR_*`）/ `libHuaweiXRPlugin.so`（双 ABI） |
 | apktool / zipalign / apksigner / aapt / aapt2 / d8.jar / adb | 全部 Android 处理工具 |
 
 1. 把 exe 拷到任意目录（U 盘、无网电脑均可），双击打开图形界面。
@@ -57,7 +66,7 @@ python oneclick.py --input game.apk --target hvr        # 华为 VR 框架
 python oneclick.py --input game.hvr.apk --target openxr # 华为 VR -> OpenXR
 python oneclick.py --input game.apk --target quest      # 回退 Quest（需包内带备份）
 python oneclick.py --gui
-python build_hvr_assets.py --sdk hvrsdk-openxr-3.5.0.79.zip   # 升级华为 SDK 资源包时执行
+python build_hvr_assets.py --sdk hvrsdk-openxr-3.5.0.79.zip --plugin-sdk hvr_sdk_for_unity_xr_plugin_main.zip  # 升级华为 SDK / HVR_* 桥接资源时执行
 python build_oneclick.py        # 重新生成 dist/Quest2OpenXR_OneClick.exe（会内嵌 assets/hvr）
 ```
 
@@ -135,14 +144,14 @@ python deploy_hvr.py --apk game.hvr.apk --obb main.432.com.xxx.obb
 | `quest2openxr.py` | overport 补丁封装、下载、静态校验 |
 | `cv10_patch.py` | CV10 `<queries>` 补齐、通用条目完整性校验、对齐签名 |
 | `hvr_patch.py` | 华为 VR 框架后处理（华为 loader / hvrbridge / manifest / 校验）与 华为→OpenXR 还原 |
-| `build_hvr_assets.py` | 由 `hvrsdk-openxr-*.zip` 生成 `assets/hvr` 资源包（需要 d8） |
+| `build_hvr_assets.py` | 由 `hvrsdk-openxr-*.zip`（可选 `--plugin-sdk`）生成 `assets/hvr` 资源包（需要 d8） |
 | `deploy_cv10.py` | CV10 / Monado adb 一键部署与 logcat 判据验证 |
 | `deploy_hvr.py` | 华为 VR adb 一键部署与 logcat 判据验证 |
 | `convert_offline.bat` | 拖放式离线批处理入口（CV10） |
 | `convert_offline_hvr.bat` | 拖放式离线批处理入口（华为 VR） |
 | `build_oneclick.py` | PyInstaller 单文件打包脚本 |
 | `tests/` | 单元测试（`python3 -m unittest discover -s tests`） |
-| `assets/hvr/` | 华为 VR SDK 3.5.0.79 资源包（loader / hvrbridge dex / hvr.json） |
+| `assets/hvr/` | 华为 VR SDK 3.5.0.79 + Unity XR Plugin 资源包（loader / hvrbridge dex / plugin 双 ABI / hvr.json） |
 | `assets/` | 内嵌 overport CLI jar 与 OpenXR 运行时 zip（不入库） |
 | `tools/jre/` | jlink 裁剪的便携精简 JRE 17（Windows，打包进 exe；不入库） |
 | `tools/android/` | apktool/zipalign/apksigner/aapt/d8.jar/adb 等（不入库） |

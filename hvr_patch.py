@@ -77,6 +77,17 @@ RESTORED_LOADER_SLOT = b"libopenxr_loader.so\x00"
 DEFAULT_OVRPORT_CONFIG = b'{"version":1,"patched":{"by":"1.2.3","with":"3.3.0","patches":[]}}'
 TOOL_MARK_DIR = "assets/.q2xr/"
 
+# 原生老华为 VR SDK（Unity 2017 + HVRCORE.dll / P/Invoke "vrunityplugin" 的 HVR_* 私有 ABI）
+LEGACY_HVR_DLL = "HVRCORE.dll"
+LEGACY_HVR_ACTIVITY = "com.huawei.vrlab.HVRActivity"
+LEGACY_HVR_LIB = "libvrunityplugin.so"
+LEGACY_HVR_SYMBOL = b"HVR_Android_GetHeadPose"
+LEGACY_HVR_MARKERS = (
+    "com.huawei.android.vr.application.mode",
+    LEGACY_HVR_ACTIVITY,
+    "com.huawei.vr.application.freeDegree",
+)
+
 
 def log(msg: str) -> None:
     print(msg, flush=True)
@@ -198,6 +209,56 @@ def is_overport_compat(data: bytes) -> bool:
 def is_hvr_loader(data: bytes) -> bool:
     """字节是否为华为 OpenXR loader（libxr_loader.so，内置 libvrsdk.so manifest）。"""
     return HVR_LOADER_MARK in data
+
+
+def is_legacy_hvr_app(apk: Path) -> bool:
+    """判断是否为原生老华为 VR SDK 应用（HVRCORE.dll + HVR_* 私有 ABI，无 libxr_loader.so）。
+
+    这类包由 Unity 2017 + 华为 HVR SDK 编译，运行时依赖华为眼镜系统提供的
+    /libvrunityplugin.so（HVR_* 私有 ABI），不含 OpenXR loader，也不是本工具
+    patch_hvr 产出的华为包。
+    """
+    apk = Path(apk)
+    with zipfile.ZipFile(apk) as zf:
+        names = zf.namelist()
+        if any(n.endswith("/libxr_loader.so") for n in names):
+            return False  # 带华为 OpenXR loader，属本工具或新 SDK 的华为包
+        if any(n.endswith("/" + LEGACY_HVR_DLL) for n in names):
+            return True
+        manifest = zf.read("AndroidManifest.xml") if "AndroidManifest.xml" in names else b""
+        if any(m.encode("utf-16-le") in manifest for m in LEGACY_HVR_MARKERS):
+            return True
+        for n in names:
+            if n.endswith(".dex") or n.endswith(".dll"):
+                if LEGACY_HVR_SYMBOL in zf.read(n):
+                    return True
+    return False
+
+
+def legacy_hvr_abis(apk: Path) -> list[str]:
+    """返回原生老华为应用 lib/ 下的 ABI 列表（保留顺序）。"""
+    with zipfile.ZipFile(apk) as zf:
+        names = zf.namelist()
+    return sorted({n.split("/")[1] for n in names
+                   if n.startswith("lib/") and len(n.split("/")) > 2 and n.endswith(".so")})
+
+
+def _plugin_blobs() -> dict[str, dict[str, bytes]]:
+    """从内嵌 assets/hvr/plugin 读取各 ABI 的华为 Unity XR Plugin 桥接库。"""
+    meipass = getattr(sys, "_MEIPASS", None)
+    roots: list[Path] = []
+    if meipass:
+        roots.append(Path(meipass) / "assets" / "hvr" / "plugin")
+    roots.append(Path(__file__).resolve().parent / "assets" / "hvr" / "plugin")
+    out: dict[str, dict[str, bytes]] = {}
+    for root in roots:
+        if not root.is_dir():
+            continue
+        for abi_dir in sorted(p for p in root.iterdir() if p.is_dir()):
+            blobs = {p.name: p.read_bytes() for p in sorted(abi_dir.glob("*.so"))}
+            if blobs:
+                out.setdefault(abi_dir.name, {}).update(blobs)
+    return out
 
 
 def restore_compat_loader_ref(data: bytes) -> bytes:
@@ -804,11 +865,129 @@ def strip_hvr_manifest(text: str) -> tuple[str, list[str]]:
     return text, changes
 
 
-def hvr_to_openxr(input_apk: Path, output_apk: Path, log_fn=log,
-                  extras: dict[str, bytes] | None = None) -> Path:
-    """把华为 VR 框架 APK 还原为 OpenXR（overport Khronos/Monado loader）APK。"""
+def legacy_hvr_to_openxr(input_apk: Path, output_apk: Path, log_fn=log,
+                         extras: dict[str, bytes] | None = None) -> Path:
+    """把原生老华为 VR SDK 应用（HVRCORE.dll + HVR_* 私有 ABI）转为 OpenXR 框架包。
+
+    与 hvr_to_openxr 的区别：这类包不含本工具注入的 libOVRPlugin.so 兼容层，
+    也不含华为 libxr_loader.so，故不能走"还原兼容层 loader 引用"的路径。做法是：
+
+      1. manifest：移除华为 vr_only / HVRActivity / 权限 / provider / queries，
+         合并标准 OpenXR <queries>，移除旧系统不支持的 XR uses-feature；
+      2. lib：按 ABI 注入 overport OpenXR loader 链（libopenxr_loader*.so +
+         liboverport.config.so），并注入华为官方 Unity XR Plugin 桥接库
+         （libPluginProxy.so 导出 128 个 HVR_*，libHuaweiXRPlugin.so 实现
+         Unity XR display/input 子系统），移除残留华为 libxr_loader.so；
+      3. Unity 资源完整性校验 -> zipalign -> apksigner -> OpenXR 校验。
+
+    说明：libPluginProxy.so 内部 dlopen("/libvrunityplugin.so") 转发到华为眼镜
+    系统库；本转换产出的是清单/loader 合规、可被 OpenXR 框架识别的 .openxr.apk，
+    在 CV10/Monado 上仍需 HVR_* → OpenXR 原生兼容层与 32/64 位运行时支持才能出画面。
+    """
     input_apk = Path(input_apk).resolve()
     output_apk = Path(output_apk).resolve()
+    loaders = _runtime_loader_blobs()
+    plugins = _plugin_blobs()
+    java = cv10_patch.find_java()
+    apktool = cv10_patch.tool("apktool.jar")
+    zipalign = cv10_patch.tool("zipalign")
+    apksigner = cv10_patch.tool("apksigner.jar")
+    keystore = cv10_patch.tool("debug.keystore")
+
+    with tempfile.TemporaryDirectory(prefix="legacy_hvr2oxr_") as td:
+        work = Path(td)
+        decoded = work / "decoded"
+        rebuilt = work / "rebuilt.apk"
+        signed = work / "signed.apk"
+
+        log_fn(f"[解包] apktool d {input_apk.name} ...")
+        _run([java, "-Xmx2g", "-jar", str(apktool), "d", str(input_apk), "-o", str(decoded), "-f", "--no-crunch"])
+
+        mpath = decoded / "AndroidManifest.xml"
+        if not mpath.is_file():
+            raise RuntimeError("apktool 解码后缺少 AndroidManifest.xml")
+        text = mpath.read_text(encoding="utf-8")
+        text, changes = strip_hvr_manifest(text)
+        text, removed = cv10_patch.strip_unsupported_xr_features(text)
+        if removed:
+            changes.append("移除不支持的 XR uses-feature: " + ", ".join(removed))
+        text, qch = cv10_patch.merge_queries(text)
+        if qch:
+            changes.append("合并 OpenXR <queries>")
+        mpath.write_text(text, encoding="utf-8")
+        log_fn("[补丁] manifest: " + ("; ".join(changes) if changes else "无改动"))
+
+        strip_injected_hvr_smali(decoded, log_fn=log_fn)
+
+        lib_root = decoded / "lib"
+        if not lib_root.is_dir():
+            raise RuntimeError("原生华为 APK 缺少 lib/ 目录，无法注入 OpenXR loader")
+        done_abis: list[str] = []
+        for abi_dir in sorted(p for p in lib_root.iterdir() if p.is_dir()):
+            abi = abi_dir.name
+            abi_blobs = loaders.get(abi)
+            if not abi_blobs:
+                log_fn(f"[HVR] 跳过 {abi}: OpenXR 运行库不含该 ABI（如 x86）")
+                continue
+            for p in abi_dir.glob("libopenxr_loader*.so"):
+                p.unlink()
+            hvr_loader = abi_dir / "libxr_loader.so"
+            if hvr_loader.is_file():
+                hvr_loader.unlink()
+            for name, blob in abi_blobs.items():
+                (abi_dir / name).write_bytes(blob)
+            cfg = abi_dir / "liboverport.config.so"
+            if not cfg.is_file():
+                cfg.write_bytes(DEFAULT_OVRPORT_CONFIG)
+            injected = list(abi_blobs)
+            # 注入华为官方 Unity XR Plugin 桥接库（提供 HVR_* 官方符号实现）
+            for name, blob in plugins.get(abi, {}).items():
+                (abi_dir / name).write_bytes(blob)
+                injected.append(name)
+            log_fn(f"[HVR] {abi}: 已注入 OpenXR loader + 华为 HVR_* 桥接（{len(injected)} 个 so）")
+            done_abis.append(abi)
+        if not done_abis:
+            raise RuntimeError("APK 的 ABI 均不在 OpenXR 运行库中，无法注入 OpenXR loader")
+
+        log_fn("[回编译] apktool b ...")
+        _run([java, "-Xmx2g", "-jar", str(apktool), "b", str(decoded), "-o", str(rebuilt), "--no-crunch"])
+        if extras:
+            cv10_patch.add_zip_entries(rebuilt, extras)
+            log_fn(f"[HVR] 已写入 {len(extras)} 个附加文件（{TOOL_MARK_DIR}*）")
+
+        ok, _ = integrity_check_hvr(input_apk, rebuilt, log_fn)
+        if not ok:
+            raise RuntimeError("apktool 回编译破坏了应用资源，已中止；请检查上方差异")
+
+        log_fn("[对齐] zipalign -f -p 4 ...")
+        _run([str(zipalign), "-f", "-p", "4", str(rebuilt), str(signed)])
+        log_fn("[签名] apksigner (debug.keystore) ...")
+        _run([java, "-jar", str(apksigner), "sign",
+              "--ks", str(keystore), "--ks-key-alias", "androiddebugkey",
+              "--ks-pass", "pass:android", "--key-pass", "pass:android",
+              str(signed)])
+
+        if not cv10_patch.has_openxr_queries(signed):
+            raise RuntimeError("校验失败：OpenXR <queries> 未进入最终 APK")
+        output_apk.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(signed, output_apk)
+        log_fn(f"[完成] {output_apk} ({output_apk.stat().st_size / 1024 / 1024:.1f} MB)")
+        return output_apk
+
+
+def hvr_to_openxr(input_apk: Path, output_apk: Path, log_fn=log,
+                  extras: dict[str, bytes] | None = None) -> Path:
+    """把华为 VR 框架 APK 还原为 OpenXR（overport Khronos/Monado loader）APK。
+
+    自动区分两类华为源包：
+      - 原生老华为 VR SDK 应用（HVRCORE.dll + HVR_*）-> legacy_hvr_to_openxr；
+      - 本工具 patch_hvr / 新 SDK 产出的华为 OpenXR 包（含 libxr_loader.so）-> 下方还原链。
+    """
+    input_apk = Path(input_apk).resolve()
+    output_apk = Path(output_apk).resolve()
+    if is_legacy_hvr_app(input_apk):
+        log_fn("[识别] 原生老华为 VR SDK 应用（HVRCORE.dll / HVR_* 私有 ABI）")
+        return legacy_hvr_to_openxr(input_apk, output_apk, log_fn=log_fn, extras=extras)
     loaders = _runtime_loader_blobs()
     java = cv10_patch.find_java()
     apktool = cv10_patch.tool("apktool.jar")

@@ -10,6 +10,7 @@
 tools/
 assets/*.jar
 assets/*.zip
+assets/hvr/hvrbridge.jar
 offline_cache/
 dist/
 build/

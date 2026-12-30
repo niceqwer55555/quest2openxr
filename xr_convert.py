@@ -144,6 +144,9 @@ def detect_source(apk: Path) -> str:
             return "openxr"  # 原生 OpenXR 应用（Godot / Unity OpenXR 等）
         if ovr_libs:
             return "quest"
+    # 原生老华为 VR SDK 应用：HVRCORE.dll + HVR_* 私有 ABI，无 libxr_loader.so
+    if hvr_patch.is_legacy_hvr_app(apk):
+        return "hvr"
     return "unknown"
 
 

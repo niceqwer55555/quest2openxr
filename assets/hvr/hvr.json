@@ -1,7 +1,7 @@
 {
   "name": "Huawei VR SDK (OpenXR)",
   "sdk_version": "3.5.0.79",
-  "source": "1798511498855980841-hvrsdk-openxr-3.5.0.79.zip",
+  "source": "hvrsdk-openxr-3.5.0.79.zip",
   "generated_by": "build_hvr_assets.py",
   "abis": {
     "arm64-v8a": {
@@ -20,5 +20,31 @@
     "dex": "hvrbridge.dex",
     "jar_sha256": "76ded95d6fac94ade69de24b364fcd78849e181377cdd3be32267781b3a540f1",
     "dex_sha256": "c38f4883be79311a4a3a0e784bcce248a5c54e7271ad8a67834d53fc2ee34de1"
+  },
+  "plugin": {
+    "name": "Huawei Unity XR Plugin (HVR_* bridge)",
+    "source": "hvr_sdk_for_unity_xr_plugin_main.zip",
+    "abis": {
+      "armeabi-v7a": {
+        "libPluginProxy.so": {
+          "size": 54848,
+          "sha256": "7d70acaec1074442002aa101f63b2293f052830022d87457f4908bfe0a4d6757"
+        },
+        "libHuaweiXRPlugin.so": {
+          "size": 1856056,
+          "sha256": "984b66d62ec4d7cb38fcfbdd7d3f1703bc4d057cbdf37f8dffbd8e161c933721"
+        }
+      },
+      "arm64-v8a": {
+        "libPluginProxy.so": {
+          "size": 55096,
+          "sha256": "dfe3d259e86ed3dd46ccbba65585b49f67283d2b9723031b2308710b3df3b3a0"
+        },
+        "libHuaweiXRPlugin.so": {
+          "size": 2270960,
+          "sha256": "91a7d8a78fa8f77a5359603f52dfbbd13f952a2a7dc587334a1095905703595d"
+        }
+      }
+    }
   }
 }

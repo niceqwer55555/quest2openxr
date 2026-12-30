@@ -7,10 +7,13 @@
     assets/hvr/lib/armeabi-v7a/libxr_loader.so   华为 OpenXR loader（arm32）
     assets/hvr/hvrbridge.jar                     华为 VR Java 桥（原始 jar）
     assets/hvr/hvrbridge.dex                     hvrbridge.jar 经 d8 转换的 dex
+    assets/hvr/plugin/<abi>/libPluginProxy.so    华为 HVR_* 桥接（Unity XR Plugin）
+    assets/hvr/plugin/<abi>/libHuaweiXRPlugin.so 华为 Unity XR 子系统插件
     assets/hvr/hvr.json                          版本与校验信息
 
 用法：
     python build_hvr_assets.py --sdk hvrsdk-openxr-3.5.0.79.zip
+    python build_hvr_assets.py --sdk hvrsdk-openxr-3.5.0.79.zip --plugin-sdk hvr_sdk_for_unity_xr_plugin_main.zip
     python build_hvr_assets.py --sdk ./hvrsdk --d8 D:/Android/build-tools/34.0.0/d8.bat
 """
 
@@ -133,6 +136,35 @@ def read_sdk_blobs(sdk: Path) -> tuple[dict[str, bytes], bytes]:
     return loaders, jar
 
 
+PLUGIN_ABI_MAP = {"arm32": "armeabi-v7a", "arm64": "arm64-v8a"}
+PLUGIN_LIBS = ("libPluginProxy.so", "libHuaweiXRPlugin.so")
+PLUGIN_BASE = "hvr-sdk-for-unity-xr-plugin-main/com.unity.xr.hvrsdk/Runtime/Android"
+
+
+def read_plugin_blobs(plugin_sdk: Path) -> dict[str, dict[str, bytes]]:
+    """从 hvr_sdk_for_unity_xr_plugin_main.zip 取出各 ABI 的 Unity XR Plugin 桥接库。"""
+    out: dict[str, dict[str, bytes]] = {}
+    if plugin_sdk.is_file() and plugin_sdk.suffix.lower() == ".zip":
+        with zipfile.ZipFile(plugin_sdk) as zf:
+            names = zf.namelist()
+            for src_abi, abi in PLUGIN_ABI_MAP.items():
+                for lib in PLUGIN_LIBS:
+                    hits = [n for n in names if n.endswith(f"/Runtime/Android/{src_abi}/{lib}")]
+                    if hits:
+                        out.setdefault(abi, {})[lib] = zf.read(hits[0])
+    elif plugin_sdk.is_dir():
+        for src_abi, abi in PLUGIN_ABI_MAP.items():
+            for lib in PLUGIN_LIBS:
+                p = plugin_sdk / PLUGIN_BASE / src_abi / lib
+                if p.is_file():
+                    out.setdefault(abi, {})[lib] = p.read_bytes()
+    else:
+        raise RuntimeError(f"Unity XR Plugin SDK 路径不存在或格式不支持: {plugin_sdk}")
+    if not out:
+        raise RuntimeError(f"未在 Unity XR Plugin SDK 中找到桥接库: {plugin_sdk}")
+    return out
+
+
 def build_dex(d8: Path, jar_path: Path, out_dex: Path,
               java: str | None = None) -> bytes:
     with tempfile.TemporaryDirectory(prefix="hvr_d8_") as td:
@@ -159,6 +191,7 @@ def build_dex(d8: Path, jar_path: Path, out_dex: Path,
 def main() -> None:
     ap = argparse.ArgumentParser(description="生成 assets/hvr 华为 VR 资源包")
     ap.add_argument("--sdk", required=True, help="hvrsdk-openxr-x.y.z.zip 或其解压目录")
+    ap.add_argument("--plugin-sdk", help="hvr_sdk_for_unity_xr_plugin_main.zip（可选，补齐 HVR_* 桥接库）")
     ap.add_argument("--d8", help="d8 可执行文件路径（默认 tools/android/d8 或 PATH）")
     args = ap.parse_args()
 
@@ -201,6 +234,23 @@ def main() -> None:
         "dex_sha256": sha256_bytes(dex_bytes),
     }
     print(f"[资源] hvrbridge.jar ({len(jar_bytes)} B) -> hvrbridge.dex ({len(dex_bytes)} B)")
+
+    if args.plugin_sdk:
+        plugin = read_plugin_blobs(Path(args.plugin_sdk).resolve())
+        pmeta: dict[str, dict] = {}
+        for abi, libs in plugin.items():
+            d = OUT / "plugin" / abi
+            d.mkdir(parents=True, exist_ok=True)
+            pmeta[abi] = {}
+            for lib, data in libs.items():
+                (d / lib).write_bytes(data)
+                pmeta[abi][lib] = {"size": len(data), "sha256": sha256_bytes(data)}
+                print(f"[资源] plugin/{abi}/{lib}  {len(data)} B  sha256={pmeta[abi][lib]['sha256'][:16]}...")
+        meta["plugin"] = {
+            "name": "Huawei Unity XR Plugin (HVR_* bridge)",
+            "source": Path(args.plugin_sdk).name,
+            "abis": pmeta,
+        }
 
     (OUT / "hvr.json").write_text(json.dumps(meta, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     print(f"[完成] 资源包已生成: {OUT} (SDK {version})")

@@ -211,6 +211,58 @@ class VerifyHvrTest(unittest.TestCase):
         self.assertTrue(ok, "\n".join(checks))
 
 
+    def test_is_legacy_hvr_app_detects_hvrcore(self) -> None:
+        import tempfile
+
+        p = Path(tempfile.mkdtemp(prefix="hvr_leg_")) / "legacy.apk"
+        with zipfile.ZipFile(p, "w") as zf:
+            zf.writestr("assets/bin/Data/Managed/HVRCORE.dll", b"HVR_Android_GetHeadPose\x00" * 4)
+            zf.writestr("lib/armeabi-v7a/libunity.so", b"\x7fELF")
+            zf.writestr("AndroidManifest.xml", b"x")
+        self.assertTrue(hvr_patch.is_legacy_hvr_app(p))
+        self.assertEqual(hvr_patch.legacy_hvr_abis(p), ["armeabi-v7a"])
+
+    def test_is_legacy_hvr_app_detects_manifest_marker(self) -> None:
+        import tempfile
+
+        p = Path(tempfile.mkdtemp(prefix="hvr_leg2_")) / "legacy.apk"
+        manifest = "com.huawei.android.vr.application.mode".encode("utf-16-le")
+        with zipfile.ZipFile(p, "w") as zf:
+            zf.writestr("AndroidManifest.xml", manifest)
+            zf.writestr("lib/armeabi-v7a/libmain.so", b"\x7fELF")
+        self.assertTrue(hvr_patch.is_legacy_hvr_app(p))
+
+    def test_is_legacy_hvr_app_rejects_hvr_openxr_pkg(self) -> None:
+        # 带华为 OpenXR loader 的包走标准还原链，不属于原生老华为包
+        import tempfile
+
+        p = Path(tempfile.mkdtemp(prefix="hvr_leg3_")) / "hvr.apk"
+        with zipfile.ZipFile(p, "w") as zf:
+            zf.writestr("lib/arm64-v8a/libxr_loader.so", b'"library_path": "libvrsdk.so"')
+            zf.writestr("assets/bin/Data/Managed/HVRCORE.dll", b"HVR_Android_GetHeadPose")
+            zf.writestr("AndroidManifest.xml", "com.huawei.android.vr.application.mode".encode("utf-16-le"))
+        self.assertFalse(hvr_patch.is_legacy_hvr_app(p))
+
+    def test_plugin_blobs_dual_abi(self) -> None:
+        blobs = hvr_patch._plugin_blobs()
+        self.assertIn("armeabi-v7a", blobs)
+        self.assertIn("arm64-v8a", blobs)
+        for abi in ("armeabi-v7a", "arm64-v8a"):
+            self.assertIn("libPluginProxy.so", blobs[abi])
+            self.assertIn("libHuaweiXRPlugin.so", blobs[abi])
+            self.assertIn(b"HVR_Android_GetHeadPose", blobs[abi]["libPluginProxy.so"])
+
+    def test_detect_source_legacy_hvr(self) -> None:
+        import tempfile
+        import xr_convert
+
+        p = Path(tempfile.mkdtemp(prefix="hvr_det_")) / "legacy.apk"
+        with zipfile.ZipFile(p, "w") as zf:
+            zf.writestr("assets/bin/Data/Managed/HVRCORE.dll", b"HVR_Android_GetHeadPose")
+            zf.writestr("lib/armeabi-v7a/libunity.so", b"\x7fELF")
+            zf.writestr("AndroidManifest.xml", b"x")
+        self.assertEqual(xr_convert.detect_source(p), "hvr")
+
     def test_strip_unsupported_xr_features(self) -> None:
         import cv10_patch
 
