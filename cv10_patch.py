@@ -18,6 +18,7 @@ from __future__ import annotations
 import argparse
 import os
 import re
+from collections import Counter
 import shutil
 import subprocess
 import sys
@@ -186,6 +187,32 @@ def _skip_entry(name: str) -> bool:
             or re.match(r"^classes\d*\.dex$", name) is not None)
 
 
+def _equivalent_res_rename(only_before: list[str], only_after: list[str],
+                           a: dict[str, tuple[int, int]],
+                           b: dict[str, tuple[int, int]]) -> bool:
+    """判断丢失/新增条目是否仅为 res/ 下等价资源重命名（内容 CRC 多重集一致）。
+
+    条件（严格，避免掩盖真实资源破坏）：
+      - 两侧差异条目数量相等，且全部位于 res/ 下；
+      - 非 xml 资源（图片等）的 CRC 多重集完全一致；
+      - xml 数量一致（二进制 XML 回编译会重编码，CRC 允许变化，不参与 CRC 比对）。
+    """
+    if not only_before or not only_after:
+        return False
+    if len(only_before) != len(only_after):
+        return False
+    if not (all(n.startswith("res/") for n in only_before)
+            and all(n.startswith("res/") for n in only_after)):
+        return False
+    before_xml = [n for n in only_before if n.lower().endswith(".xml")]
+    after_xml = [n for n in only_after if n.lower().endswith(".xml")]
+    if len(before_xml) != len(after_xml):
+        return False
+    before_bin = Counter(a[n][1] for n in only_before if not n.lower().endswith(".xml"))
+    after_bin = Counter(b[n][1] for n in only_after if not n.lower().endswith(".xml"))
+    return before_bin == after_bin
+
+
 def compare_entries(before: Path, after: Path, ignore_prefixes: tuple[str, ...] = (),
                     allow_new_prefixes: tuple[str, ...] = ("assets/.q2xr/",),
                     log_fn=log) -> tuple[bool, list[str]]:
@@ -218,9 +245,16 @@ def compare_entries(before: Path, after: Path, ignore_prefixes: tuple[str, ...] 
     a, b = entries(before), entries(after)
     only_before = sorted(set(a) - set(b))
     only_after = sorted(n for n in set(b) - set(a) if not allowed_new(n))
-    if only_before:
+    # 新版 aapt2（compileSdk 35+）会把资源名压成短名（res/0B.webp 等），
+    # apktool 解包/回编译后还原为可读名（res/drawable/foo.webp 等）。
+    # 若差异全部落在 res/ 下且资源内容 CRC 多重集等价，视为等价重命名，不判失败。
+    res_renamed = _equivalent_res_rename(only_before, only_after, a, b)
+    if res_renamed:
+        log_fn(f"[完整性] 检测到 {len(only_before)} 个 res/ 资源路径重命名"
+               "（aapt2 短名 -> 可读名，内容 CRC 多重集一致）")
+    if only_before and not res_renamed:
         issues.append(f"丢失条目: {only_before[:10]}")
-    if only_after:
+    if only_after and not res_renamed:
         issues.append(f"新增条目: {only_after[:10]}")
 
     changed: list[str] = []

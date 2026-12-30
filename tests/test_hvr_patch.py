@@ -263,6 +263,22 @@ class VerifyHvrTest(unittest.TestCase):
             zf.writestr("AndroidManifest.xml", b"x")
         self.assertEqual(xr_convert.detect_source(p), "hvr")
 
+    def test_equivalent_res_rename(self) -> None:
+        import cv10_patch
+
+        # aapt2 短名 -> 可读名：非 xml CRC 多重集一致、xml 数量一致
+        a = {"res/0B.webp": (0, 111), "res/2K.9.png": (0, 222), "res/2r.xml": (0, 900)}
+        b = {"res/drawable/foo.webp": (0, 222), "res/drawable/bar.9.png": (0, 111),
+             "res/anim/x.xml": (0, 901)}
+        self.assertTrue(cv10_patch._equivalent_res_rename(list(a), list(b), a, b))
+        # 非 xml 内容变化 -> 判为真实破坏
+        b2 = dict(b, **{"res/drawable/foo.webp": (0, 999)})
+        self.assertFalse(cv10_patch._equivalent_res_rename(list(a), list(b2), a, b2))
+        # 差异不在 res/ 下 -> 不视为等价重命名
+        a3 = {**a, "assets/data.bin": (0, 333)}
+        b3 = {**b, "assets/data2.bin": (0, 333)}
+        self.assertFalse(cv10_patch._equivalent_res_rename(list(a3), list(b3), a3, b3))
+
     def test_strip_unsupported_xr_features(self) -> None:
         import cv10_patch
 
